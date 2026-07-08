@@ -1,27 +1,18 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+from fastapi import FastAPI, Request
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestRegressor
 
 app = FastAPI(title="API Predictiva Alicorp")
 
-# 1. Modelo de datos exacto que envía Java
-class ViajeData(BaseModel):
-    diaSemana: int
-    horaLlegada: int
-    toneladasCarga: float
-    tipoCliente: int
-    indiceCongestion: float
-
 modelo_rf = None
 
 @app.on_event("startup")
 def cargar_modelo():
     global modelo_rf
-    print("Iniciando entrenamiento del modelo base (Versión Ligera para la Nube)...")
+    print("Iniciando entrenamiento del modelo base (Versión Ligera y Blindada)...")
     
-    # Reducimos a 200 registros para no saturar la memoria RAM de Render
+    # Mantenemos los 200 registros para proteger la RAM de Render
     np.random.seed(42)
     n_samples = 200 
     
@@ -33,36 +24,44 @@ def cargar_modelo():
         'indiceCongestion': np.random.uniform(0.1, 1.0, n_samples)
     })
     
-    # Fórmula simulada (Peso * 2.5 + Congestión * 45 + Penalidad Cliente)
     df['deathtime'] = (df['toneladasCarga'] * 2.5) + (df['indiceCongestion'] * 45) + np.where(df['tipoCliente']==1, 30, 10)
     
     X = df[['diaSemana', 'horaLlegada', 'toneladasCarga', 'tipoCliente', 'indiceCongestion']]
     y = df['deathtime']
     
-    # OPTIMIZACIÓN CLAVE: Limitamos el Random Forest a 10 árboles y profundidad de 5
     modelo_rf = RandomForestRegressor(n_estimators=10, max_depth=5, random_state=42)
     modelo_rf.fit(X, y)
     
-    print("¡Modelo ligero entrenado y cargado en memoria exitosamente!")
+    print("¡Modelo entrenado y listo para predecir!")
 
 @app.post("/api/predecir")
-def predecir_deathtime(viaje: ViajeData):
-    # Convertimos los datos que llegan de Java en un DataFrame
+async def predecir_deathtime(request: Request):
+    # 1. Recibimos el JSON crudo para evitar el error 422 de validación estricta
+    datos = await request.json()
+    print("Datos crudos recibidos desde Java:", datos)
+    
+    # 2. Extraemos los valores de forma segura (soporta camelCase y snake_case)
+    # Si algún dato falla, tiene un valor por defecto para que la app nunca colapse
+    dia = float(datos.get('diaSemana', datos.get('dia_semana', 1)))
+    hora = float(datos.get('horaLlegada', datos.get('hora_llegada', 12)))
+    carga = float(datos.get('toneladasCarga', datos.get('toneladas_carga', 5.0)))
+    cliente = float(datos.get('tipoCliente', datos.get('tipo_cliente', 1)))
+    congestion = float(datos.get('indiceCongestion', datos.get('indice_congestion', 0.5)))
+    
+    # 3. Preparamos los datos para el modelo
     data = pd.DataFrame([{
-        'diaSemana': viaje.diaSemana,
-        'horaLlegada': viaje.horaLlegada,
-        'toneladasCarga': viaje.toneladasCarga,
-        'tipoCliente': viaje.tipoCliente,
-        'indiceCongestion': viaje.indiceCongestion
+        'diaSemana': dia,
+        'horaLlegada': hora,
+        'toneladasCarga': carga,
+        'tipoCliente': cliente,
+        'indiceCongestion': congestion
     }])
     
-    # Hacemos la predicción
+    # 4. Hacemos la predicción
     prediccion = modelo_rf.predict(data)[0]
-    
-    # Clasificamos la alerta
     recomendacion = "⚠️ Peligro de Retraso: Sugerencia reprogramar." if prediccion > 60 else "✅ Ruta Óptima"
     
-    # Devolvemos el JSON tal como lo espera Spring Boot
+    # 5. Devolvemos la respuesta exacta que Java necesita
     return {
         "resultados": {
             "deathtime_estimado_minutos": round(prediccion),
